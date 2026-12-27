@@ -16,15 +16,22 @@ But their product seems to work and is usable so the implementation should be po
 
 How to set proper requirements so that we have a good way to determine if the project was succesfull? 
 
-# Requirements
+# What makes a good model for touchles hand tracking? @Arthur 🙏 - take a look at this, you might know better then me
+- response time/computation time - try finding studies that say how much of a delay is reasonable
+- accuracy ??
+- ????
+
+### Requirements
 
 - It should be real time. The time between movement of the hand and movement of the mouse on the screen should be less than 0.5s
-- it should work both when person sits in front of the computer and when he stays away from it in the sight of the camera
-- 
 
+- It should work both when person sits in front of the computer and when he stays away from it in the sight of the camera
 
+### OpenCV
 https://github.com/eshansurendra/handTrackWithOpenCV/tree/main - some implementation of hand tracking using openCV
 https://opencv.org/ - since there already exists an implementation using openCV it might be good library to use for the implementation
 
 https://www.patentguru.com/US12638923B2 - patent that patents the computer controll implemented using image - it shouldn't stop us from anything
 
+# Plan
+We should design the app in a way so that we can change the model easily - try different models, and then discuss which is the best for this kind of usecase. Also we should do that in the analysis part as well. Research models for hand tracking and see which 
