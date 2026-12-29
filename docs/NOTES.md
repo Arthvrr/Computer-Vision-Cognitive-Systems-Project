@@ -92,3 +92,99 @@ An image is usable only if **both hands** have their 21 landmarks.
 - **MediaPipe fails much more often on two-hand gestures**, because the hands touch and hide each other (occlusion). For `take_picture`, almost half of the images are lost.
 - Two-hand gestures also come from **fewer people** (2,750-3,554 vs ~8,000).
 - This is a measured limit of the hand tracker, and the reason why two-hand gestures are implemented **after** the one-hand gestures, as a bonus. Even so, more than 11,000 usable training images remain for each, which is enough to train them.
+
+---
+
+## 4. Landmark normalisation (notebook `02_explore_hagrid`)
+
+**Choice.** Each hand is normalised before entering the MLP:
+
+1. **Translation:** subtract the wrist (landmark 0), so every hand starts at (0, 0).
+2. **Scale:** divide by the palm size = distance wrist (0) -> base of the middle finger (9).
+3. **No rotation normalisation.**
+
+**Why (observed on 50 overlaid hands per gesture).**
+
+- **Raw landmarks are scattered:** hands appear anywhere in the image and with very different sizes (e.g. one `like` hand covers 8 % of the image width, one `palm` hand 36 %, because of the distance to the camera). Without normalisation the MLP would have to learn that the same gesture can appear at any position and scale.
+- **After normalisation, each gesture has a clear, compact shape** (fan of 5 fingers for `palm`, compact bundle for `fist`, 2 raised fingers for `peace`).
+- **Rotation must be kept:** normalised `like` and `dislike` have almost the same shape (a fist lying sideways); the only difference is the thumb pointing **up** or **down**. Normalising rotation would make the two classes identical.
+
+**Left and right hands.** Normalised `like` / `dislike` show two mirrored clusters: left and right hands. Since all our gestures keep their meaning when mirrored (a left-hand thumbs up is still `like`), we can use **horizontal flip augmentation** (x -> -x) to double the training data and make the model equally good for left- and right-handed users.
+
+**Outliers.** A few hands have landmarks very far from the wrist (up to ~3.7 palm sizes), probably MediaPipe errors. They are rare and can be filtered with a distance threshold.
+
+**Two-hand gestures** (`take_picture`, `hand_heart`) need a different normalisation: centre on the midpoint of the two wrists and scale by the mean palm size of both hands, to keep the position of one hand relative to the other (which is what forms the frame or the heart).
+
+## 5. Two-hand gestures and class separability (notebook `02_explore_hagrid`)
+
+**Two-hand gestures.** After normalisation (centre = midpoint of the two wrists, scale = mean palm size), both gestures have a clear and very different shape: `take_picture` is a rectangular "frame" (one hand on top, one at the bottom), `hand_heart` shows the two lobes with the wrists at x ≈ ±1.6. In raw coordinates they sit closer to the image centre than one-hand gestures.
+- **Design choice:** the 42-point input needs a fixed hand order (HaGRID does not guarantee one). We sort the two hands by wrist x (left-most hand in the image first), both in training and live.
+
+**Separability of one-hand gestures** (500 normalised hands per class, 42 features, PCA and t-SNE):
+- t-SNE: every gesture forms compact, well-separated clusters, so a small MLP should reach a high F1.
+- Every gesture is split into **two clusters** (left and right hands). In PCA the first component is the left/right mirror axis (symmetric "U" shape). This confirms the **horizontal flip augmentation**.
+- PCA's second component follows finger/thumb orientation: dislike > like > fist / mute > peace > palm.
+- `no_gesture` is the hard class: it is spread everywhere in PCA and forms several small clusters in t-SNE right next to `palm` and `like` (relaxed open hands, half-raised thumbs). Expected main source of errors and false triggers.
+- A few `mute` points fall inside `fist` clusters (both are closed hands).
+
+## 6. Linear baseline: logistic regression on normalised landmarks (notebook `02_explore_hagrid`)
+
+Setup: 7 classes (6 one-hand gestures + `no_gesture`), 3,000 hands per class from `train`, 1,000 per class from `test` (different people). Input = 42 normalised (x, y) values. `no_gesture.json` alone has only 1,858 usable train hands and 607 test hands, so `no_gesture` is topped up with the "second hands" labelled `no_gesture` in the other gesture files (realistic resting hands).
+
+| class | precision | recall | F1 |
+|---|---|---|---|
+| palm | 0.988 | 0.999 | 0.994 |
+| like | 0.977 | 0.997 | 0.987 |
+| dislike | 0.989 | 0.994 | 0.992 |
+| mute | 0.984 | 0.973 | 0.978 |
+| fist | 0.980 | 0.997 | 0.989 |
+| peace | 0.996 | 0.991 | 0.993 |
+| no_gesture | 0.991 | 0.954 | 0.972 |
+| **macro avg** | **0.986** | **0.986** | **0.986** |
+
+- A simple **linear** model already beats our M1 target (macro F1 ≥ 0.90): the normalised landmarks make the static gestures almost linearly separable. This is the baseline the MLP must beat.
+- Main error: **4.6 % of `no_gesture` hands are predicted as a gesture** (2 % like, 1 % dislike, 1 % mute). In the app this means false triggers, so the real challenge is rejecting non-gestures, not separating gestures.
+- Second error: mute → fist (2 %), two closed hands.
+- Caveats: first N hands of each file (not a random sample); clean HaGRID photos, while the live webcam will add motion blur, transition poses and different framing.
+
+## 7. Confidence threshold, hand size/position, orientation (notebook `02_explore_hagrid`)
+
+**Confidence threshold (logistic regression).** Threshold tuned on `val`, reported once on `test` (tuning on test would give optimistic numbers). Smallest threshold with ≤ 1 % of `no_gesture` hands triggering a gesture on val = **0.98**; on test this gives **1.00 % false triggers but only 81.8 % of real gestures correctly triggered**. Lower thresholds keep ~97-99 % of gestures but 2-6 % false triggers.
+- A per-frame threshold alone is not enough (and 1 % per frame is still frequent at 20 FPS). The app needs **temporal filtering** (gesture held for k consecutive frames) plus the palm activation step; the MLP should also be better calibrated than the linear model.
+
+**Hand size and position.** Median hand size (sqrt of bbox area, fraction of image): palm 0.17, peace 0.14, mute 0.14, dislike 0.13, like 0.13, fist 0.11 (open hands have bigger boxes). Almost no hands below 0.04. Hands are mostly central (x 0.2-0.8, y 0.3-0.7, peak at the centre). → Distance tests in the evaluation should include a "far" setting near the lower tail of this distribution.
+
+**Orientation** (angles after normalisation, 90° = up):
+- Palm direction (wrist → middle finger base): palm, peace, mute ≈ 90° (fingers up); fist broader (50-130°); like and dislike are **sideways** (≈ ±10° or ≈ ±170°, two peaks = left/right hands).
+- Thumb direction (thumb base → tip): like ≈ +50 to +110° (up), dislike ≈ −150 to −50° (down). **The thumb is what separates like from dislike**; rotation normalisation would erase it (confirms section 4).
+- `no_gesture` hands mostly point **down** (≈ −90°): they are mostly arms hanging along the body. Live "resting" hands (on the desk, near the face, typing) look different, so **the false-trigger rate measured on HaGRID is probably optimistic**; it must be measured live too.
+
+## 8. People in the dataset (notebook `02_explore_hagrid`, train split, our 7 classes)
+
+- **19,187 people** for ~148k images, so ~7.7 images per person on average. Very long tail: most people have fewer than 10 images, a few have several hundred (max ≈ 450). Taking "the first N hands" of a file may over-represent some people → sample randomly when building the dataset.
+- **Person-wise split confirmed:** 0 people shared between train and test, 0 between train and val. Test results measure generalisation to **new users**.
+- Metadata is **estimated automatically by models** (not declared), so it is approximate.
+- Gender: 53.5 % female, 46.5 % male → balanced.
+- Race: White 84.6 %, Asian 4.3 %, Black 4.0 %, Indian 3.9 %, unknown 3.3 % → **strongly imbalanced**. Skin tone can mainly affect MediaPipe's hand detection (step 1) rather than our classifier, which only sees coordinates. Possible fairness check: detection failure rate and F1 per group on test.
+- Age: mostly 15-55, peak around 27; very few children and people over 65.
+
+## 9. Error analysis and MediaPipe failures per group (notebook `02_explore_hagrid`)
+
+**Misclassified test hands (logistic regression).**
+- `no_gesture` → `like` / `dislike`: mostly **relaxed hands seen sideways** with half-curled fingers, sometimes with the thumb slightly raised or lowered. They really resemble like/dislike, so these are **genuinely ambiguous poses**, not obvious label errors. Hard to fix with a better classifier alone → temporal filtering + activation step in the app.
+- `mute` → `fist`: the raised index finger is folded or crosses the palm. Mute is made **against the lips**, so the face probably confuses or hides the finger for MediaPipe, and the landmarks look like a fist. Our model only sees the hand, not the mouth.
+- Some misclassified hands extend to 4-7 palm sizes: when the hand points toward the camera, the wrist → middle-finger-base vector is foreshortened, the "palm size" becomes tiny and the normalised hand explodes. → In `03_build_dataset`, consider a more robust scale (e.g. max distance of the 21 points from the wrist) and/or filter these outliers.
+
+**MediaPipe failure rate (hands with no landmarks), test split, 9 classes, by estimated race:**
+
+| group | hands | failed |
+|---|---|---|
+| White | 50,463 | 8.3 % |
+| Asian | 2,235 | 8.4 % |
+| Black | 2,122 | 11.5 % |
+| Indian | 935 | 14.4 % |
+| unknown | 1,150 | 16.1 % |
+
+- MediaPipe fails more often on hands of people estimated Black (+3 pts) and Indian (+6 pts). With these sample sizes the gaps are larger than the noise (95 % margin ≈ ±1.4 pts for Black, ±2.3 pts for Indian).
+- "unknown" (the race model also failed) has the highest rate: probably harder images (dark, blurry, far), which suggests **image quality** plays a big role.
+- Caveats: race is estimated by a model; gesture mix and lighting may differ between groups. Effect on our app: no landmarks = no detected gesture (missed command, not a wrong command). To mention as a **fairness limitation** inherited from the frozen MediaPipe tracker.
