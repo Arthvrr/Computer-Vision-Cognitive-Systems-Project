@@ -188,3 +188,43 @@ Setup: 7 classes (6 one-hand gestures + `no_gesture`), 3,000 hands per class fro
 - MediaPipe fails more often on hands of people estimated Black (+3 pts) and Indian (+6 pts). With these sample sizes the gaps are larger than the noise (95 % margin ≈ ±1.4 pts for Black, ±2.3 pts for Indian).
 - "unknown" (the race model also failed) has the highest rate: probably harder images (dark, blurry, far), which suggests **image quality** plays a big role.
 - Caveats: race is estimated by a model; gesture mix and lighting may differ between groups. Effect on our app: no landmarks = no detected gesture (missed command, not a wrong command). To mention as a **fairness limitation** inherited from the frozen MediaPipe tracker.
+
+## 10. Update 2026-12-30: mouse mode replaces the swipes
+
+Decided in a team meeting: the flat-hand swipes are dropped and replaced by a **mouse mode** (entered with `palm` held still): the cursor follows the hand, `fist` = click, `fist` held = drag and drop, pinch = scroll. Command-mode gestures are unchanged. See `docs/GESTURES.md`.
+- The **MLP classes do not change** (palm, like, dislike, mute, fist, peace, no_gesture), so the data pipeline and the analyses above stay valid.
+- Pinch is rule-based (no HaGRID class); HaGRID `ok` can be used to evaluate it.
+- `fist` has two meanings depending on the mode (play/pause vs click).
+- Cursor should be anchored on the wrist / palm centre, which moves little when the hand closes into a fist (otherwise clicking moves the cursor).
+- Possible evaluation for the mouse mode: time and error rate to click targets on screen (Fitts-style pointing test).
+
+## 11. Building the training dataset (notebook `03_build_dataset`)
+
+**Loading.** All hands of our 7 classes with 21 landmarks, from the 7 class files of each split (the `no_gesture` "second hands" of the gesture files included), with their `user_id`.
+
+| split | hands | people | per gesture | no_gesture |
+|---|---|---|---|---|
+| train | 168,674 | 19,033 | 22,824 - 23,895 | 28,774 |
+| val | 21,782 | 1,173 | 2,923 - 2,995 | 4,053 |
+| test | 35,829 | 1,269 | 4,877 - 4,991 | 6,214 |
+
+Mild imbalance (~1.25x more `no_gesture`): no resampling needed.
+
+**Outlier filter.** Ratio = (max distance of the 21 points from the wrist) / (palm size). It is ≥ 1 by construction; open hands (palm, peace, mute) ≈ 2, closed hands (fist, like, dislike) ≈ 1.4. Gestures almost never exceed 4 (like 60, dislike 49 out of ~23k: sideways hands, palm seen edge-on); `no_gesture` has a long tail (522 hands > 4 in train, up to 8+: hands pointing at the camera, MediaPipe errors).
+- **Choice:** keep the palm size as scale (works well, separates open / closed hands) and **drop hands with ratio > 4** in all splits: train 638 (0.4 %), val 138, test 164 removed, mostly `no_gesture`.
+- The same rule is used in the app (`is_valid` in `src/landmarks.py`): such a hand is ignored ("no gesture"), so training and live behave the same.
+
+**Shared code.** `src/landmarks.py` (`center`, `palm_size`, `is_valid`, `normalize`) is imported by the notebooks and by the app, so training and live normalisation are identical. Any future fix (e.g. image aspect ratio) goes there only.
+
+**Balancing and augmentation.** No resampling (imbalance is mild). The horizontal-flip augmentation (x → −x, left/right hands) is applied **on the fly during training** (notebook `04`), on the train split only: the saved file stays small and val/test are never modified.
+
+**Output: `data/processed/one_hand.npz`** (36.7 MB, compressed, not versioned).
+
+| key | shape | content |
+|---|---|---|
+| `classes` | (7,) | class names, fixed order used by training and the app |
+| `X_train` / `X_val` / `X_test` | (168,036 / 21,644 / 35,665, 21, 2) float32 | normalised landmarks (wrist at origin, palm size = 1) |
+| `y_train` / `y_val` / `y_test` | (N,) str | class label |
+| `users_train` / `users_val` / `users_test` | (N,) str | HaGRID `user_id` |
+
+**Checks on the reloaded file:** 0 people shared between train and test or train and val; no NaN; wrist exactly at (0, 0); palm size exactly 1 for every hand.

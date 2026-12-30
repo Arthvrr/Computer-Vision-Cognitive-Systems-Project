@@ -5,7 +5,7 @@ Authors: Arthur Louette, Vojtech Karger.
 
 ## Goal
 
-Control a laptop (slides, volume, media, screenshots) with hand gestures in front of the built-in webcam, in real time and fully on-device. The demo at the oral exam: presenting our own slides by hand.
+Control a laptop (mouse cursor, clicks, scroll, volume, media, slides, screenshots) with hand gestures in front of the built-in webcam, in real time and fully on-device. The demo at the oral exam: presenting our own slides by hand.
 
 ## Pipeline
 
@@ -14,7 +14,7 @@ webcam frame
    └─> MediaPipe Hands (pre-trained, frozen)   -> 21 hand landmarks (x, y) per hand
          └─> normalisation                      -> translation (wrist) + scale (hand size), no rotation
                └─> our MLP (trained from scratch on HaGRIDv2 landmarks) -> static gesture + confidence
-               └─> rules on the wrist trajectory                           -> swipes left / right
+               └─> hand position + rules on landmarks                     -> cursor, pinch (scroll)
                      └─> app logic (activation, confidence threshold, gesture held over several frames)
                            └─> macOS action (keyboard shortcut, volume, screenshot...)
 ```
@@ -23,20 +23,12 @@ webcam frame
 - **Comparison** (same HaGRIDv2 test split): threshold rules, MediaPipe Gesture Recognizer (off-the-shelf), our MLP, and YOLO fine-tuned on HaGRID images (offline only).
 - **Evaluation:** model (macro F1), system (latency, FPS, false triggers), users (success rate, SUS).
 
-## The 10 gestures
+## Gestures
 
-| # | Gesture | HaGRID class | Hands | Type | Action |
-|---|---|---|---|---|---|
-| 1 | Open palm, held still | `palm` | 1 | static | Activate control mode |
-| 2 | Swipe right (flat hand) | - (motion) | 1 | dynamic | Next slide |
-| 3 | Swipe left (flat hand) | - (motion) | 1 | dynamic | Previous slide |
-| 4 | Thumbs up | `like` | 1 | static | Volume up (held = keeps increasing) |
-| 5 | Thumbs down | `dislike` | 1 | static | Volume down (held = keeps decreasing) |
-| 6 | Finger on lips | `mute` | 1 | static | Mute / unmute |
-| 7 | Closed fist | `fist` | 1 | static | Play / pause |
-| 8 | Peace / V sign | `peace` | 1 | static | Start / exit slideshow |
-| 9 | Frame with both hands | `take_picture` | 2 | static | Screenshot |
-| 10 | Heart with both hands | `hand_heart` | 2 | static | Easter egg |
+Two modes. **Command mode** (default): `palm` held still = enter mouse mode, `like` / `dislike` = volume up / down, `mute` = mute, `fist` = play / pause, `peace` = start / exit slideshow, `take_picture` (2 hands) = screenshot, `hand_heart` (2 hands) = easter egg.
+**Mouse mode**: the cursor follows the hand, `fist` = click, `fist` held = drag and drop, pinch = scroll.
+
+The MLP recognises `palm`, `like`, `dislike`, `mute`, `fist`, `peace` and `no_gesture` (two-hand gestures in a second step); the pinch is detected with a rule.
 
 Details and design choices: [`docs/GESTURES.md`](docs/GESTURES.md) and [`docs/NOTES.md`](docs/NOTES.md).
 
@@ -57,14 +49,14 @@ Details and design choices: [`docs/GESTURES.md`](docs/GESTURES.md) and [`docs/NO
 ├── notebooks/
 │   ├── 01_download_data.ipynb   # download and unzip HaGRIDv2 annotations
 │   ├── 02_explore_hagrid.ipynb  # data exploration, normalisation, linear baseline
-│   ├── 03_build_dataset.ipynb   # (planned) clean, normalise, split, save .npz
-│   ├── 04_mediapipe.ipynb       # (planned) live landmark extraction, consistency check, latency
-│   ├── 05_train_mlp.ipynb       # (planned) MLP training
-│   ├── 06_baselines.ipynb       # (planned) rules, MediaPipe Gesture Recognizer, YOLO
-│   └── 07_evaluation.ipynb      # (planned) comparison on the test split
+│   ├── 03_build_dataset.ipynb   # (planned) JSON -> clean normalised arrays X (N x 42), y, saved as .npz
+│   ├── 04_train_mlp.ipynb       # (planned) MLP training (PyTorch) + comparison with the linear baseline
+│   ├── 05_recognize.ipynb       # (planned) recognize() on a picture, a video and the webcam; latency
+│   └── 06_evaluation.ipynb      # (planned) comparison with MediaPipe Gesture Recognizer / YOLO on the test split
 ├── src/                         # (planned) code shared by notebooks and app
-│   ├── landmarks.py             # landmark extraction + normalisation (same in training and live)
-│   └── app.py                   # live webcam application
+│   ├── landmarks.py             # landmark normalisation (same in training and live)
+│   ├── recognize.py             # recognize(image) -> gesture, confidence, hand position (MediaPipe + MLP)
+│   └── app.py                   # live application (modes, mouse, actions)
 ├── report/report_template/      # CVPR LaTeX template for the final report
 └── presentation/                # slides for the oral exam
 ```
