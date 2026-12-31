@@ -1,0 +1,7 @@
+numpy
+matplotlib
+scikit-learn
+torch
+mediapipe
+opencv-python
+jupyter

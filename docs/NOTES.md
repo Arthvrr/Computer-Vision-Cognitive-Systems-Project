@@ -228,3 +228,54 @@ Mild imbalance (~1.25x more `no_gesture`): no resampling needed.
 | `users_train` / `users_val` / `users_test` | (N,) str | HaGRID `user_id` |
 
 **Checks on the reloaded file:** 0 people shared between train and test or train and val; no NaN; wrist exactly at (0, 0); palm size exactly 1 for every hand.
+
+## 12. MLP training (notebook `04_train_mlp`)
+
+**Data loading.** `one_hand.npz` → PyTorch tensors. Each hand is flattened to 42 values in the order `x0, y0, x1, y1, ...` (x at even indices, used by the flip augmentation). Class names are mapped to indices with the order stored in the file: 0 palm, 1 like, 2 dislike, 3 mute, 4 fist, 5 peace, 6 no_gesture. Train 168,036 × 42, val 21,644 × 42, test 35,665 × 42. Train counts per class: 23,659 / 22,786 / 23,190 / 23,891 / 22,821 / 23,437 / 28,252.
+
+**Architecture.** MLP `42 → 128 → 64 → 7`, ReLU, dropout 0.2 after each hidden layer, 14,215 parameters. Defined once in `src/model.py` so that the notebook and the live app build exactly the same network. Small on purpose: the input is only 42 numbers, the classes are almost linearly separable (logistic regression: macro F1 0.986), and it must run in well under a millisecond on a laptop CPU.
+
+**Training setup.** Adam (lr 1e-3), cross-entropy loss, batches of 256 shuffled hands, random horizontal flip (x → −x, probability 0.5) applied on the fly to each training batch. Model selection on **val macro F1** with early stopping (patience 5 epochs, max 50); the best weights are restored at the end. Seed 0.
+
+**Training run.** Val macro F1 = 0.9891 after the first epoch, 0.9945 after 7 epochs, then a plateau around 0.995. Stopped at epoch 27; **best val macro F1 = 0.9955** (epoch 22). Train loss decreases slowly (0.20 → 0.031) with no drop of the val score, so no sign of overfitting. ~1 min on a MacBook Air CPU.
+- On val, 0.45 % of errors (1 − F1) vs ~1.4 % for the logistic regression of section 6 (not the same sample size: see the fair comparison on test below).
+
+**Test results (MLP, evaluated once on the test split, 35,665 hands, 1,269 unseen people).**
+
+| class | precision | recall | F1 |
+|---|---|---|---|
+| palm | 0.9992 | 0.9984 | 0.9988 |
+| like | 0.9951 | 0.9959 | 0.9955 |
+| dislike | 0.9974 | 0.9945 | 0.9959 |
+| mute | 0.9937 | 0.9945 | 0.9941 |
+| fist | 0.9977 | 0.9975 | 0.9976 |
+| peace | 0.9986 | 0.9972 | 0.9979 |
+| no_gesture | 0.9880 | 0.9909 | 0.9895 |
+| **macro avg** | **0.9957** | **0.9956** | **0.9956** |
+
+- Accuracy 0.9954. Test F1 matches val F1 (0.9955): the model selection on val did not overfit.
+- `no_gesture` is still the weakest class, but its recall went from 0.954 (logistic regression, section 6) to **0.991**: about 5x fewer resting hands taken for a gesture.
+- Why it is this easy: MediaPipe does the hard vision work (finding the hand and its keypoints), and the normalisation removes position and size, so the classifier only has to separate 7 hand shapes from 42 numbers.
+- Caveat: HaGRID test is easier than live use (resting hands mostly hanging down, clean photos, possible image aspect-ratio mismatch). The real check is the live test with `recognize()`.
+
+**Fair comparison (same 168,036 training hands, same test split).**
+
+| model | test macro F1 | errors (1 − F1) |
+|---|---|---|
+| Logistic regression (linear baseline, no flip augmentation) | 0.9861 | 1.39 % |
+| **Our MLP** (42 → 128 → 64 → 7, flip augmentation) | **0.9956** | **0.44 %** |
+
+The MLP makes about **3x fewer errors** than the linear baseline. Saved as `models/mlp.pt` (`state_dict` + class list, ~60 KB, versioned so the app can use it without retraining).
+
+## 13. Live recognition (`src/recognize.py`, `src/demo_webcam.py`)
+
+- `Recognizer(image)` → list of hands, each `{"gesture", "confidence", "position", "landmarks"}`. Pipeline: MediaPipe **Hand Landmarker** (Tasks API, model file `models/hand_landmarker.task`) → 21 (x, y) in [0, 1] → `is_valid` (ratio > 4 → `no_gesture`) → `normalize` → MLP → softmax.
+- `position` = landmark 9 (base of the middle finger, centre of the palm), in [0, 1] image coordinates: moves little when the hand closes into a fist (useful for the mouse mode).
+- Uses exactly the same `src/landmarks.py` and `src/model.py` as training.
+- First version: `RunningMode.IMAGE` (each frame processed independently), one hand. The webcam image is mirrored (selfie view) before detection; harmless since the MLP was trained with flip augmentation.
+
+**First live test (2026-12-30, Arthur's MacBook Air webcam).** The 6 one-hand gestures and resting hands are recognised well. The two failures are the two-hand gestures, which the model has **not been trained on yet**:
+- `take_picture` (frame) → one hand seen as **`dislike` with confidence 1.00** (the hand of the frame has a sideways thumb, like a thumbs-down).
+- `hand_heart` → **`mute` with confidence 0.43**.
+- Cause: `Recognizer` looks at one hand only, and the MLP must choose among its 7 classes (softmax): it has no way to say "I don't know". A pose it never saw can still get a very high confidence, so a confidence threshold does **not** protect against unknown gestures (closed-set problem).
+- Fixes: (1) two-hand model for `take_picture` / `hand_heart`, with `num_hands=2`; (2) add the other HaGRID gestures (call, ok, one, rock, three, ...) to `no_gesture` / an "other" class so the MLP learns to reject poses that are not ours.
