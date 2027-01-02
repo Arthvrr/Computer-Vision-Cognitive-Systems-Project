@@ -16,6 +16,8 @@ COLORS = {
     "mute": (167, 139, 250),
     "fist": (251, 191, 36),
     "peace": (244, 114, 182),
+    "take_picture": (45, 212, 191),
+    "hand_heart": (251, 113, 133),
     "no_gesture": (148, 163, 184),
 }
 
@@ -78,7 +80,8 @@ def draw(frame, hands, fps):
     for hand in hands:
         pts = (hand["landmarks"] * [w, h]).astype(int)
         color = COLORS.get(hand["gesture"], (200, 200, 200))
-        draw_skeleton(frame, pts, color)
+        for one in pts.reshape(-1, 21, 2):
+            draw_skeleton(frame, one, color)
         patch = label_patch(hand["gesture"], hand["confidence"], color)
         x = int(np.clip(pts[:, 0].mean() - patch.width / 2, 0, w - patch.width))
         y = int(np.clip(pts[:, 1].min() - patch.height - 20, 0, h - patch.height))

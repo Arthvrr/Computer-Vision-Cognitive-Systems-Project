@@ -1,22 +1,37 @@
+import os
+
 import numpy as np
 import torch
 import mediapipe as mp
 from mediapipe.tasks.python import BaseOptions
 from mediapipe.tasks.python.vision import HandLandmarker, HandLandmarkerOptions, RunningMode
 
-from src.landmarks import is_valid, normalize
+from src.landmarks import is_valid, normalize, normalize_pairs
 from src.model import MLP
 
 HAGRID_ASPECT = 9 / 16
+VETO = 0.9
+
+
+def load_mlp(path):
+    ckpt = torch.load(path)
+    mlp = MLP(n_in=ckpt.get("n_in", 42), n_out=len(ckpt["classes"]))
+    mlp.load_state_dict(ckpt["state_dict"])
+    return mlp.eval(), ckpt["classes"]
+
+
+def predict(mlp, classes, x):
+    with torch.no_grad():
+        p = mlp(torch.tensor(x, dtype=torch.float32)).softmax(dim=1)[0]
+    k = int(p.argmax())
+    return classes[k], float(p[k])
 
 
 class Recognizer:
-    def __init__(self, model_path="models/mlp.pt", task_path="models/hand_landmarker.task", num_hands=1):
-        ckpt = torch.load(model_path)
-        self.classes = ckpt["classes"]
-        self.mlp = MLP(n_out=len(self.classes))
-        self.mlp.load_state_dict(ckpt["state_dict"])
-        self.mlp.eval()
+    def __init__(self, model_path="models/mlp.pt", pair_path="models/mlp_two_hands.pt",
+                 task_path="models/hand_landmarker.task", num_hands=2):
+        self.mlp, self.classes = load_mlp(model_path)
+        self.pair_mlp, self.pair_classes = load_mlp(pair_path) if os.path.exists(pair_path) else (None, None)
         options = HandLandmarkerOptions(
             base_options=BaseOptions(model_asset_path=task_path),
             running_mode=RunningMode.IMAGE,
@@ -27,18 +42,26 @@ class Recognizer:
     def __call__(self, rgb):
         result = self.detector.detect(mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb))
         h, w = rgb.shape[:2]
-        out = []
-        for lms in result.hand_landmarks:
-            hand = np.array([[p.x, p.y] for p in lms], dtype=np.float32)[None]
-            position = (float(hand[0, 9, 0]), float(hand[0, 9, 1]))
-            shape = hand.copy()
-            shape[..., 0] *= (w / h) / HAGRID_ASPECT
-            if not is_valid(shape)[0]:
-                out.append({"gesture": "no_gesture", "confidence": 1.0, "position": position, "landmarks": hand[0]})
-                continue
-            x = torch.tensor(normalize(shape).reshape(1, 42))
-            with torch.no_grad():
-                p = self.mlp(x).softmax(dim=1)[0]
-            k = int(p.argmax())
-            out.append({"gesture": self.classes[k], "confidence": float(p[k]), "position": position, "landmarks": hand[0]})
-        return out
+        hands = [np.array([[p.x, p.y] for p in lms], dtype=np.float32) for lms in result.hand_landmarks]
+        shapes = [hand * [(w / h) / HAGRID_ASPECT, 1] for hand in hands]
+        valid = [bool(is_valid(s[None])[0]) for s in shapes]
+
+        singles = []
+        for hand, shape, ok in zip(hands, shapes, valid):
+            position = (float(hand[9, 0]), float(hand[9, 1]))
+            if ok:
+                gesture, conf = predict(self.mlp, self.classes, normalize(shape[None].astype(np.float32)).reshape(1, 42))
+            else:
+                gesture, conf = "no_gesture", 1.0
+            singles.append({"gesture": gesture, "confidence": conf, "position": position, "landmarks": hand})
+
+        busy = any(s["gesture"] != "no_gesture" and s["confidence"] >= VETO for s in singles)
+        if self.pair_mlp is not None and len(hands) == 2 and all(valid) and not busy:
+            order = sorted(range(2), key=lambda i: shapes[i][0, 0])
+            pair = np.stack([shapes[i] for i in order])[None].astype(np.float32)
+            gesture, conf = predict(self.pair_mlp, self.pair_classes, normalize_pairs(pair).reshape(1, 84))
+            if gesture != "no_gesture":
+                position = tuple(float(v) for v in (hands[0][9] + hands[1][9]) / 2)
+                landmarks = np.concatenate([hands[i] for i in order])
+                return [{"gesture": gesture, "confidence": conf, "position": position, "landmarks": landmarks}]
+        return singles
