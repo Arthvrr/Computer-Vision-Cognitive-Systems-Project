@@ -8,7 +8,7 @@ The app has two modes.
 
 | # | Gesture | HaGRID class | Hands | Type | Action |
 |---|---|---|---|---|---|
-| 1 | Open palm, held still | `palm` | 1 | static | Enter mouse mode |
+| 1 | Open palm, fingers spread, held still | `palm` | 1 | static | Enter mouse mode |
 | 2 | Thumbs up | `like` | 1 | static | Volume up (held = keeps increasing) |
 | 3 | Thumbs down | `dislike` | 1 | static | Volume down (held = keeps decreasing) |
 | 4 | Finger on lips ("shh") | `mute` | 1 | static | Mute / unmute |

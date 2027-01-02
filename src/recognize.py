@@ -7,6 +7,8 @@ from mediapipe.tasks.python.vision import HandLandmarker, HandLandmarkerOptions,
 from src.landmarks import is_valid, normalize
 from src.model import MLP
 
+HAGRID_ASPECT = 9 / 16
+
 
 class Recognizer:
     def __init__(self, model_path="models/mlp.pt", task_path="models/hand_landmarker.task", num_hands=1):
@@ -24,14 +26,17 @@ class Recognizer:
 
     def __call__(self, rgb):
         result = self.detector.detect(mp.Image(image_format=mp.ImageFormat.SRGB, data=rgb))
+        h, w = rgb.shape[:2]
         out = []
         for lms in result.hand_landmarks:
             hand = np.array([[p.x, p.y] for p in lms], dtype=np.float32)[None]
             position = (float(hand[0, 9, 0]), float(hand[0, 9, 1]))
-            if not is_valid(hand)[0]:
+            shape = hand.copy()
+            shape[..., 0] *= (w / h) / HAGRID_ASPECT
+            if not is_valid(shape)[0]:
                 out.append({"gesture": "no_gesture", "confidence": 1.0, "position": position, "landmarks": hand[0]})
                 continue
-            x = torch.tensor(normalize(hand).reshape(1, 42))
+            x = torch.tensor(normalize(shape).reshape(1, 42))
             with torch.no_grad():
                 p = self.mlp(x).softmax(dim=1)[0]
             k = int(p.argmax())
